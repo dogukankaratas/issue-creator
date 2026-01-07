@@ -11,6 +11,7 @@ from speckle_automate import (
 )
 
 from flatten import flatten_base
+from helpers import IssueCreator
 
 
 class FunctionInputs(AutomateBase):
@@ -21,7 +22,6 @@ class FunctionInputs(AutomateBase):
     https://docs.pydantic.dev/latest/usage/models/
     """
 
-    # An example of how to use secret values.
     whisper_message: SecretStr = Field(title="This is a secret message")
     forbidden_speckle_type: str = Field(
         title="Forbidden speckle type",
@@ -45,59 +45,59 @@ def automate_function(
             It also has convenient methods for attaching results to the Speckle model.
         function_inputs: An instance object matching the defined schema.
     """
-    # The context provides a convenient way to receive the triggering version.
-    version_root_object = automate_context.receive_version()
+    # Get the root object
+    root = automate_context.receive_version()
 
-    objects_with_forbidden_speckle_type = [
-        b
-        for b in flatten_base(version_root_object)
-        if b.speckle_type == function_inputs.forbidden_speckle_type
+    # Get data objects
+    data_objects = [
+        obj
+        for obj in flatten_base(root)
+        if obj.speckle_type and "DataObject" in obj.speckle_type
     ]
-    count = len(objects_with_forbidden_speckle_type)
 
-    if count > 0:
-        # This is how a run is marked with a failure cause.
-        automate_context.attach_error_to_objects(
-            category="Forbidden speckle_type"
-            f" ({function_inputs.forbidden_speckle_type})",
-            affected_objects=objects_with_forbidden_speckle_type,
-            message="This project should not contain the type: "
-            f"{function_inputs.forbidden_speckle_type}",
+    # Check embodied carbon
+    objects_passing, objects_failing = [], []
+    for obj in data_objects:
+        carbon_factor = (
+            (getattr(obj, "properties", {}) or {})
+            .get("Property Sets", {})
+            .get("FloodWallSheetPileWall", {})
+            .get("EmbodiedCarbonPerKg (CO2e/kg)", {})
+            .get("value")
         )
-        automate_context.mark_run_failed(
-            "Automation failed: "
-            f"Found {count} object that have one of the forbidden speckle types: "
-            f"{function_inputs.forbidden_speckle_type}"
+        if float(carbon_factor) < 2.0:
+            objects_passing.append(obj)
+        else:
+            objects_failing.append(obj)
+
+    print(f"Objects passing: {len(objects_passing)}")
+    print(f"Objects failing: {len(objects_failing)}")
+
+    # Create single issue for all failing objects
+    if objects_failing:
+        issue_creator = IssueCreator(automate_context)
+
+        # Build description with failing application IDs
+        app_ids = [getattr(obj, "applicationId", "") or "" for obj in objects_failing]
+        description = f"Failed application IDs: {', '.join(app_ids)}"
+
+        issue = issue_creator.create_issue_for_objects(
+            title="Embodied carbon check failed",
+            objects=objects_failing,
+            description=description,
         )
+        print(f"Created issue: {issue['id']} - {issue['title']}")
 
-        # Set the automation context view to the original model/version view
-        # to show the offending objects.
-        automate_context.set_context_view()
-
+    # Mark run success - function completed correctly
+    if objects_failing:
+        automate_context.mark_run_success(
+            f"Created {len(objects_failing)} issues for objects exceeding carbon threshold"
+        )
     else:
-        automate_context.mark_run_success("No forbidden types found.")
-
-    # If the function generates file results, this is how it can be
-    # attached to the Speckle project/model
-    # automate_context.store_file_result("./report.pdf")
+        automate_context.mark_run_success("All objects passed embodied carbon check")
 
 
-def automate_function_without_inputs(automate_context: AutomationContext) -> None:
-    """A function example without inputs.
-
-    If your function does not need any input variables,
-     besides what the automation context provides,
-     the inputs argument can be omitted.
-    """
-    pass
-
-
-# make sure to call the function with the executor
+# Make sure to call the function with the executor
 if __name__ == "__main__":
     # NOTE: always pass in the automate function by its reference; do not invoke it!
-
-    # Pass in the function reference with the inputs schema to the executor.
     execute_automate_function(automate_function, FunctionInputs)
-
-    # If the function has no arguments, the executor can handle it like so
-    # execute_automate_function(automate_function_without_inputs)
